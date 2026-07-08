@@ -55,6 +55,7 @@ private:
                 channelsLabel, blocksLabel, epochsLabel, batchLabel,
                 lrLabel, targetLossLabel;
     juce::TextButton trainButton { "Train" };
+    juce::ToggleButton metalButton { "M" };   // Metal GPU training on/off
     double progressValue = 0.0;
     juce::ProgressBar progressBar { progressValue };
     juce::Label trainStatusLabel;

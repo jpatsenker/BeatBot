@@ -1,6 +1,10 @@
 #include "PluginProcessor.h"
 #include "PluginEditor.h"
 
+#if BBWN_HAS_METAL
+ #include "../ml/MetalBackend.h"
+#endif
+
 namespace bbwn
 {
 
@@ -317,6 +321,34 @@ void WaveNetSynthProcessor::cancelTraining() { trainCancelFlag.store (true); }
 void WaveNetSynthProcessor::TrainerThread::run()
 {
     auto& p = proc;
+
+    // Pick the compute backend. The M toggle requests Metal; anything that
+    // stops Metal from working (non-Apple build, no device, kernel compile
+    // failure, CPU-vs-GPU self-test mismatch) falls back to the CPU
+    // reference backend and reports why.
+    std::unique_ptr<TrainBackend> backend;
+    juce::String backendLabel;
+    if (p.useMetal.load())
+    {
+#if BBWN_HAS_METAL
+        std::string err;
+        backend = createMetalBackend (err);
+        if (backend == nullptr)
+            backendLabel = "CPU (Metal failed: " + juce::String (err) + ")";
+#else
+        backendLabel = "CPU (Metal not available on this platform)";
+#endif
+    }
+    if (backend == nullptr)
+        backend = std::make_unique<CpuBackend>();
+    if (backendLabel.isEmpty())
+        backendLabel = backend->name();
+
+    {
+        std::lock_guard<std::mutex> lk (p.statusMutex);
+        p.trainStatus.backend = backendLabel;
+    }
+
     bool ok = false;
     {
         std::lock_guard<std::mutex> modelLock (p.modelMutex);
@@ -333,7 +365,8 @@ void WaveNetSynthProcessor::TrainerThread::run()
                 p.trainStatus.epoch     = tp.epoch;
                 p.trainStatus.maxEpochs = tp.maxEpochs;
                 p.trainStatus.loss      = tp.loss;
-            });
+            },
+            backend.get());
         if (ok)
         {
             p.modelTrainedFlag.store (true);
@@ -501,6 +534,7 @@ void WaveNetSynthProcessor::getStateInformation (juce::MemoryBlock& destData)
     cfg.setProperty ("batchSize",  pendingCfg.batchSize, nullptr);
     root.appendChild (cfg, nullptr);
 
+    root.setProperty ("useMetal", useMetal.load(), nullptr);
     root.setProperty ("navPath", navPath, nullptr);
     root.setProperty ("navPosition", navPosition.load(), nullptr);
     root.setProperty ("samplePaths", library.paths().joinIntoString ("\n"), nullptr);
@@ -555,6 +589,8 @@ void WaveNetSynthProcessor::setStateInformation (const void* data, int sizeInByt
             modelContext.store (model.contextSamples());
         }
     }
+
+    useMetal.store ((bool) root.getProperty ("useMetal", true));
 
     // Best-effort reload of referenced audio (paths may no longer exist; the
     // model weights above already carry the sound).

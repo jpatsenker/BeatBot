@@ -46,6 +46,16 @@ if(BBWN_BUILD_PLUGIN)
         JUCE_VST3_CAN_REPLACE_VST2=0
         JUCE_DISPLAY_SPLASH_SCREEN=0)
 
+    if(APPLE)
+        # Metal batch-parallel training backend (Objective-C++)
+        target_sources(BeatBotWaveNet PRIVATE src/ml/MetalBackend.mm)
+        set_source_files_properties(src/ml/MetalBackend.mm
+            PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
+        target_compile_definitions(BeatBotWaveNet PUBLIC BBWN_HAS_METAL=1)
+        target_link_libraries(BeatBotWaveNet PRIVATE
+            "-framework Metal" "-framework Foundation")
+    endif()
+
     target_link_libraries(BeatBotWaveNet
         PRIVATE
             juce::juce_audio_utils

@@ -57,6 +57,35 @@ at 44.1 kHz). Decoding recursively expands: inner z → seqLen embeddings →
 … → seqLen^(levels-1) audio windows, concatenated (with 5 ms edge fades at
 playback time).
 
+### Compute backends (`Backend.h`, `MetalBackend.mm`)
+
+The Trainer drives a `TrainBackend` one minibatch at a time:
+
+- **`CpuBackend`** — single-threaded reference implementation, exactly the
+  hand-written backprop in `Layers.h`. This is the debugging ground truth.
+- **`MetalBackend`** (macOS) — batch-parallel GPU training. Every kernel is
+  a direct transcription of the corresponding CPU loop with an added batch
+  dimension; weights, gradients and Adam moments stay resident on the GPU
+  for a whole stage (`prepareStage` uploads, `finishStage` syncs back), and
+  each minibatch is a single command buffer: forward, backward, optimizer
+  step. Kernels are compiled from source at plugin runtime, so there is no
+  build-time Metal toolchain dependency.
+
+The **M** toggle in the UI (default on, persisted in plugin state) selects
+Metal; unticking it forces the single-threaded CPU path for debugging.
+
+Two safety nets guarantee the GPU path can't silently diverge from the CPU
+math:
+
+1. At creation, `MetalBackend` **self-tests**: it trains one identical tiny
+   minibatch on `CpuBackend` and on the GPU and compares losses and every
+   resulting weight. Any failure (no device, kernel compile error,
+   numerical mismatch) falls back to CPU, and the UI reports why.
+2. The kernel source itself is validated in development by mechanically
+   translating the MSL text to C++ and replaying the exact dispatch
+   sequence against `CpuBackend` (agreement to ~1e-8 across stage-0 and
+   stage-k shapes).
+
 ### Training curriculum (`Trainer`)
 
 Stages train **sequentially to convergence**, exactly as the nesting
@@ -129,10 +158,14 @@ automatable and MIDI-mappable in any host.
 
 ## 8. Known trade-offs
 
-- Training is single-threaded CPU float math. Defaults (2048-window cap,
-  24 channels, 4 blocks) train in minutes, not hours; heavier configs cost
-  accordingly. An obvious future win is batch-parallel gradient
-  accumulation across cores, or a Metal/Accelerate backend on macOS.
+- On macOS training is batch-parallel on the GPU (Metal); the CPU fallback
+  is deliberately single-threaded so it stays a bit-exact debugging
+  reference rather than a fast path. GPU parallelism is across the batch
+  and within each layer; layers still execute in sequence, so very small
+  architectures may not see large speedups.
+- If a Metal command buffer errors mid-run the batch loss is reported as
+  NaN; the stage's plateau detection then terminates it rather than
+  crashing. In practice the startup self-test catches broken setups first.
 - Decoding stitches non-overlapping windows; edge fades mask seams but an
   overlap-add decoder would be smoother.
 - The model blob layout is native-endian float32 — fine for the

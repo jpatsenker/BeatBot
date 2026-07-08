@@ -21,6 +21,7 @@ struct TrainStatus
     int level = 0, numLevels = 1;
     int epoch = 0, maxEpochs = 1;
     float loss = 0.0f;
+    juce::String backend;   // which compute backend the current/last run used
 };
 
 class WaveNetSynthProcessor : public juce::AudioProcessor,
@@ -66,6 +67,12 @@ public:
     bool isModelTrained() const;
     int activeLatentDims() const;
     int modelContextSamples() const;
+
+    // Metal batch-parallel training vs single-threaded CPU debug mode.
+    // The flag is a request: if Metal is unavailable (non-Apple build, no
+    // device, failed self-test) training falls back to CPU and says so.
+    void setUseMetal (bool shouldUse)      { useMetal.store (shouldUse); }
+    bool getUseMetal() const               { return useMetal.load(); }
 
     // ---- navigation clip / sampler view ------------------------------------
     bool loadNavFile (const juce::File& f);
@@ -131,6 +138,7 @@ private:
     RenderThread renderThread { *this };
     std::atomic<bool> trainingActive { false };
     std::atomic<bool> trainCancelFlag { false };
+    std::atomic<bool> useMetal { true };
     std::atomic<bool> modelTrainedFlag { false };
     std::atomic<int> modelLatentDims { 8 };
     std::atomic<int> modelContext { 0 };

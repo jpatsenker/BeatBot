@@ -103,7 +103,7 @@ public:
         Tensor win (1, cfg.windowSize);
         for (int w = 0; w < numWin; ++w)
         {
-            std::memcpy (win.d.data(), audio + (size_t) w * cfg.windowSize,
+            std::memcpy (win.d.data(), audio + (size_t) w * (size_t) cfg.windowSize,
                          sizeof (float) * (size_t) cfg.windowSize);
             nets[0]->encode (win, embs[(size_t) w]);
         }

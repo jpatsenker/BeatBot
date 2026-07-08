@@ -9,6 +9,7 @@
 //   4. Repeat outward: each stage k trains on stage-(k-1) embeddings.
 #pragma once
 
+#include "Backend.h"
 #include "HierarchicalModel.h"
 
 #include <algorithm>
@@ -35,12 +36,18 @@ public:
     using ProgressFn = std::function<void (const TrainProgress&)>;
 
     // samples: mono audio clips, already resampled to the model sample rate.
+    // backend: optimisation backend; nullptr means single-threaded CPU.
     // Returns true if training ran to completion (not cancelled).
     static bool train (HierarchicalModel& model,
                        const std::vector<std::vector<float>>& samples,
                        std::atomic<bool>& cancelFlag,
-                       const ProgressFn& onProgress)
+                       const ProgressFn& onProgress,
+                       TrainBackend* backend = nullptr)
     {
+        CpuBackend fallback;
+        if (backend == nullptr)
+            backend = &fallback;
+
         const auto& cfg = model.config();
         std::mt19937 rng (0xbeefu);
 
@@ -57,7 +64,7 @@ public:
             if (dataset.empty())
                 return false;
 
-            if (! trainStage (model, level, dataset, cancelFlag, onProgress))
+            if (! trainStage (model, level, dataset, cancelFlag, onProgress, *backend))
             {
                 TrainProgress p; p.level = level; p.numLevels = cfg.levels; p.cancelled = true;
                 onProgress (p);
@@ -173,14 +180,14 @@ private:
     static bool trainStage (HierarchicalModel& model, int level,
                             std::vector<Tensor>& dataset,
                             std::atomic<bool>& cancelFlag,
-                            const ProgressFn& onProgress)
+                            const ProgressFn& onProgress,
+                            TrainBackend& backend)
     {
         const auto& cfg = model.config();
         auto& net = model.net (level);
 
-        Adam opt;
-        opt.attach (net.params());
-        opt.reset();
+        if (! backend.prepareStage (net, cfg.batchSize))
+            return false;
 
         std::mt19937 rng (0x1234u + (uint32_t) level);
         std::vector<size_t> order (dataset.size());
@@ -198,15 +205,14 @@ private:
 
             for (size_t i = 0; i < order.size();)
             {
+                if (cancelFlag.load (std::memory_order_relaxed))
+                    return false;
                 const size_t batchEnd = std::min (order.size(), i + (size_t) cfg.batchSize);
-                const auto batchN = (float) (batchEnd - i);
-                for (; i < batchEnd; ++i)
-                {
-                    if (cancelFlag.load (std::memory_order_relaxed))
-                        return false;
-                    epochLoss += net.accumulateGradients (dataset[order[i]]);
-                }
-                opt.step (cfg.learningRate, 1.0f / batchN);
+                const auto batchN = (int) (batchEnd - i);
+                epochLoss += (double) backend.trainBatch (net, dataset, order.data() + i,
+                                                          batchN, cfg.learningRate)
+                             * (double) batchN;
+                i = batchEnd;
             }
             const float loss = (float) (epochLoss / (double) dataset.size());
 
@@ -225,6 +231,7 @@ private:
             else if (++epochsSinceImprovement >= patience)
                 break;                                   // plateaued
         }
+        backend.finishStage (net);   // GPU backends sync weights back here
         return true;
     }
 };

@@ -156,6 +156,12 @@ WaveNetSynthEditor::WaveNetSynthEditor (WaveNetSynthProcessor& p)
         else
             proc.startTraining();
     };
+    addAndMakeVisible (metalButton);
+    metalButton.setToggleState (proc.getUseMetal(), juce::dontSendNotification);
+    metalButton.setTooltip ("Metal GPU batch-parallel training. "
+                            "Untick for single-threaded CPU mode (debugging).");
+    metalButton.onClick = [this] { proc.setUseMetal (metalButton.getToggleState()); };
+
     addAndMakeVisible (progressBar);
     addAndMakeVisible (trainStatusLabel);
     trainStatusLabel.setColour (juce::Label::textColourId, juce::Colours::lightgrey);
@@ -355,7 +361,8 @@ void WaveNetSynthEditor::resized()
     place (targetLossSlider, targetLossLabel, 1, 2);
 
     trainButton.setBounds    (ax + 2 * cw, ay + 2 * (ch + gap + 14) + 14, 110, ch);
-    progressBar.setBounds    (ax + 2 * cw + 118, ay + 2 * (ch + gap + 14) + 14, 220, ch);
+    metalButton.setBounds    (ax + 2 * cw + 116, ay + 2 * (ch + gap + 14) + 14, 44, ch);
+    progressBar.setBounds    (ax + 2 * cw + 164, ay + 2 * (ch + gap + 14) + 14, 174, ch);
     trainStatusLabel.setBounds (ax, ay + 3 * (ch + gap + 14) + 2, 960, 18);
 
     // latent knobs: 16 in two rows of 8
@@ -417,7 +424,8 @@ void WaveNetSynthEditor::timerCallback()
         progressValue = juce::jlimit (0.0, 1.0,
             ((double) st.level + perLevel) / juce::jmax (1, st.numLevels));
         trainStatusLabel.setText (
-            "training stage " + juce::String (st.level + 1) + "/" + juce::String (st.numLevels)
+            "training on " + st.backend
+            + "  |  stage " + juce::String (st.level + 1) + "/" + juce::String (st.numLevels)
             + "  epoch " + juce::String (st.epoch) + "  loss " + juce::String (st.loss, 6),
             juce::dontSendNotification);
     }
@@ -443,6 +451,9 @@ void WaveNetSynthEditor::timerCallback()
     loadDirButton.setEnabled (! lockArch);
     clearSamplesButton.setEnabled (! lockArch);
     importButton.setEnabled (! lockArch);
+    metalButton.setEnabled (! lockArch);
+    if (! metalButton.isMouseButtonDown())
+        metalButton.setToggleState (proc.getUseMetal(), juce::dontSendNotification);
 
     const int active = proc.isModelTrained() ? proc.activeLatentDims() : 0;
     for (int i = 0; i < kMaxLatentDims; ++i)

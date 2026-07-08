@@ -23,9 +23,13 @@ struct AEConfig
     int latentDim = 8;
 };
 
+class MetalBackend;   // GPU training backend; needs direct layer access
+
 class WaveNetAutoencoder
 {
 public:
+    friend class MetalBackend;
+
     void init (const AEConfig& cfg_, std::mt19937& rng)
     {
         cfg = cfg_;

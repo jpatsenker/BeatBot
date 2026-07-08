@@ -19,6 +19,12 @@ play and morph sounds by moving through the learned latent space.
 - **Export/Import** the whole state — including trained weights — as a
   `.bbsynth` file.
 
+Training runs **batch-parallel on the GPU via Metal** on macOS (the **M**
+toggle next to Train, on by default). Untick it to force the
+single-threaded CPU reference path for debugging — the Metal backend
+self-tests against that CPU path at startup and falls back to it
+automatically if anything is off.
+
 See [`docs/DESIGN.md`](docs/DESIGN.md) for the architecture. The neural core
 is dependency-free C++17 (hand-written backprop + Adam, verified by
 gradient checks in `tests/`), so there is nothing to install besides a
