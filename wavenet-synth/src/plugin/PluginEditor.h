@@ -102,6 +102,7 @@ private:
 
     // state
     juce::TextButton importButton { "Import State..." }, exportButton { "Export State..." };
+    juce::TextButton saveLogButton { "Save Log..." };
 
     std::unique_ptr<juce::FileChooser> chooser;
 

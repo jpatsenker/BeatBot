@@ -156,7 +156,23 @@ Fixed chain after the voice: **state-variable TPT filter** (Off/LP/HP/BP,
 bypassable) → output gain. All are ordinary parameters, so they're
 automatable and MIDI-mappable in any host.
 
-## 8. Known trade-offs
+## 8. Diagnostics
+
+The processor keeps a bounded, timestamped in-memory log (thread-safe, but
+never written from the audio thread): backend selection with full Metal
+error text, training lifecycle (config, per-stage convergence, epoch
+snapshots every 50), sample/nav file loading, state import/export, and
+Metal command-buffer errors at runtime. The **Save Log…** button in the
+editor writes it to a text file for bug reports.
+
+Hard-won MSL note: the shader source is compiled on-device, and MSL
+reserves identifiers that C++ doesn't (`kernel`, `device`, `thread`,
+`sampler`, …). A struct field named `kernel` compiled fine in every
+C++-side test yet broke the GPU path on-device (caught by the self-test
+fallback); the field is now `ksize` and the kernel source carries a
+warning comment.
+
+## 9. Known trade-offs
 
 - On macOS training is batch-parallel on the GPU (Metal); the CPU fallback
   is deliberately single-threaded so it stays a bit-exact debugging

@@ -101,6 +101,27 @@ WaveNetSynthProcessor::WaveNetSynthProcessor()
     pOutGain     = apvts.getRawParameterValue (ids::outGain);
 
     renderThread.startThread();
+
+    logMsg ("BeatBot WaveNet Synth started ("
+            + juce::SystemStats::getOperatingSystemName()
+            + ", " + juce::SystemStats::getCpuModel() + ")");
+}
+
+// ---------------------------------------------------------------------------
+void WaveNetSynthProcessor::logMsg (const juce::String& message)
+{
+    const auto line = juce::Time::getCurrentTime().formatted ("%Y-%m-%d %H:%M:%S")
+                    + " | " + message;
+    std::lock_guard<std::mutex> lk (logMutex);
+    logLines.add (line);
+    if (logLines.size() > 4000)             // keep the log bounded
+        logLines.removeRange (0, 1000);
+}
+
+juce::String WaveNetSynthProcessor::getLogText() const
+{
+    std::lock_guard<std::mutex> lk (logMutex);
+    return logLines.joinIntoString ("\n") + "\n";
 }
 
 WaveNetSynthProcessor::~WaveNetSynthProcessor()
@@ -113,6 +134,8 @@ WaveNetSynthProcessor::~WaveNetSynthProcessor()
 // ---------------------------------------------------------------------------
 void WaveNetSynthProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
 {
+    if (sampleRate != currentSampleRate)
+        logMsg ("sample rate: " + juce::String (sampleRate) + " Hz");
     currentSampleRate = sampleRate;
 
     juce::dsp::ProcessSpec spec { sampleRate, (juce::uint32) samplesPerBlock,
@@ -272,15 +295,23 @@ void WaveNetSynthProcessor::audition (bool on)
 // sample library
 bool WaveNetSynthProcessor::loadSampleFile (const juce::File& f)
 {
-    return library.addFile (f, currentSampleRate);
+    const bool ok = library.addFile (f, currentSampleRate);
+    logMsg ((ok ? "loaded sample: " : "FAILED to load sample: ") + f.getFullPathName());
+    return ok;
 }
 
 int WaveNetSynthProcessor::loadSampleDirectory (const juce::File& dir)
 {
-    return library.addDirectory (dir, currentSampleRate);
+    const int n = library.addDirectory (dir, currentSampleRate);
+    logMsg ("loaded " + juce::String (n) + " sample(s) from " + dir.getFullPathName());
+    return n;
 }
 
-void WaveNetSynthProcessor::clearSamples() { library.clear(); }
+void WaveNetSynthProcessor::clearSamples()
+{
+    library.clear();
+    logMsg ("sample library cleared");
+}
 
 juce::String WaveNetSynthProcessor::sampleSummary() const
 {
@@ -297,8 +328,23 @@ juce::String WaveNetSynthProcessor::sampleSummary() const
 // training
 void WaveNetSynthProcessor::startTraining()
 {
-    if (trainingActive.load() || library.size() == 0)
+    if (trainingActive.load())
         return;
+    if (library.size() == 0)
+    {
+        logMsg ("train requested but no samples are loaded");
+        return;
+    }
+    logMsg ("training started: levels=" + juce::String (pendingCfg.levels)
+            + " window=" + juce::String (pendingCfg.windowSize)
+            + " seqLen=" + juce::String (pendingCfg.seqLen)
+            + " latentDim=" + juce::String (pendingCfg.latentDim)
+            + " channels=" + juce::String (pendingCfg.channels)
+            + " blocks=" + juce::String (pendingCfg.blocks)
+            + " batch=" + juce::String (pendingCfg.batchSize)
+            + " lr=" + juce::String (pendingCfg.learningRate, 6)
+            + " targetLoss=" + juce::String (pendingCfg.targetLoss, 8)
+            + " on " + sampleSummary());
 
     trainerThread.stopThread (2000);
     trainCancelFlag.store (false);
@@ -316,7 +362,12 @@ void WaveNetSynthProcessor::startTraining()
     trainerThread.startThread();
 }
 
-void WaveNetSynthProcessor::cancelTraining() { trainCancelFlag.store (true); }
+void WaveNetSynthProcessor::cancelTraining()
+{
+    if (trainingActive.load())
+        logMsg ("training cancel requested");
+    trainCancelFlag.store (true);
+}
 
 void WaveNetSynthProcessor::TrainerThread::run()
 {
@@ -334,15 +385,24 @@ void WaveNetSynthProcessor::TrainerThread::run()
         std::string err;
         backend = createMetalBackend (err);
         if (backend == nullptr)
+        {
             backendLabel = "CPU (Metal failed: " + juce::String (err) + ")";
+            p.logMsg ("Metal backend unavailable, falling back to CPU: " + juce::String (err));
+        }
 #else
         backendLabel = "CPU (Metal not available on this platform)";
+        p.logMsg ("Metal requested but this build has no Metal support; using CPU");
 #endif
     }
+    else
+        p.logMsg ("CPU debug mode selected (M toggle off)");
+
     if (backend == nullptr)
         backend = std::make_unique<CpuBackend>();
     if (backendLabel.isEmpty())
         backendLabel = backend->name();
+    backend->setLogger ([&p] (const std::string& s) { p.logMsg (juce::String (s)); });
+    p.logMsg ("training backend: " + backendLabel);
 
     {
         std::lock_guard<std::mutex> lk (p.statusMutex);
@@ -353,9 +413,28 @@ void WaveNetSynthProcessor::TrainerThread::run()
     {
         std::lock_guard<std::mutex> modelLock (p.modelMutex);
         p.model.init (p.pendingCfg);
+        int lastLevel = -1;
+        float lastLoss = 0.0f;
         ok = Trainer::train (p.model, p.trainingSnapshot, p.trainCancelFlag,
-            [&p] (const TrainProgress& tp)
+            [&p, &lastLevel, &lastLoss] (const TrainProgress& tp)
             {
+                if (! tp.finished && ! tp.cancelled)
+                {
+                    if (tp.level != lastLevel)
+                    {
+                        if (lastLevel >= 0)
+                            p.logMsg ("stage " + juce::String (lastLevel + 1)
+                                      + " converged, loss " + juce::String (lastLoss, 6));
+                        p.logMsg ("stage " + juce::String (tp.level + 1) + "/"
+                                  + juce::String (tp.numLevels) + " training...");
+                        lastLevel = tp.level;
+                    }
+                    lastLoss = tp.loss;
+                    if (tp.epoch % 50 == 0)
+                        p.logMsg ("stage " + juce::String (tp.level + 1)
+                                  + " epoch " + juce::String (tp.epoch)
+                                  + " loss " + juce::String (tp.loss, 6));
+                }
                 std::lock_guard<std::mutex> lk (p.statusMutex);
                 p.trainStatus.active    = ! (tp.finished || tp.cancelled);
                 p.trainStatus.finished  = tp.finished;
@@ -367,6 +446,9 @@ void WaveNetSynthProcessor::TrainerThread::run()
                 p.trainStatus.loss      = tp.loss;
             },
             backend.get());
+        if (ok)
+            p.logMsg ("stage " + juce::String (lastLevel + 1) + " converged, loss "
+                      + juce::String (lastLoss, 6));
         if (ok)
         {
             p.modelTrainedFlag.store (true);
@@ -381,6 +463,10 @@ void WaveNetSynthProcessor::TrainerThread::run()
         p.trainStatus.finished = ok;
         p.trainStatus.cancelled = ! ok;
     }
+    p.logMsg (ok ? "training complete - context "
+                     + juce::String (p.modelContext.load()) + " frames, "
+                     + juce::String (p.modelLatentDims.load()) + " latent dims"
+                 : "training did not complete (cancelled or no usable data)");
     if (ok)
         p.requestRender();
 }
@@ -499,7 +585,11 @@ bool WaveNetSynthProcessor::loadNavFile (const juce::File& f)
 {
     SampleLibrary tmp;
     if (! tmp.addFile (f, currentSampleRate))
+    {
+        logMsg ("FAILED to load nav file: " + f.getFullPathName());
         return false;
+    }
+    logMsg ("loaded nav file: " + f.getFullPathName());
     navClip = tmp[0].audio;
     navPath = f.getFullPathName();
     navPosition.store (0.0);
@@ -587,8 +677,16 @@ void WaveNetSynthProcessor::setStateInformation (const void* data, int sizeInByt
             modelTrainedFlag.store (model.isTrained());
             modelLatentDims.store (model.config().latentDim);
             modelContext.store (model.contextSamples());
+            logMsg ("state restored: trained model, "
+                    + juce::String (modelLatentDims.load()) + " latent dims, context "
+                    + juce::String (modelContext.load()) + " frames");
         }
+        else
+            logMsg ("state restore: FAILED to load model weights blob ("
+                    + juce::String ((juce::int64) mb->getSize()) + " bytes)");
     }
+    else
+        logMsg ("state restored (no trained model in state)");
 
     useMetal.store ((bool) root.getProperty ("useMetal", true));
 
@@ -612,14 +710,22 @@ bool WaveNetSynthProcessor::exportStateFile (const juce::File& f)
 {
     juce::MemoryBlock mb;
     getStateInformation (mb);
-    return f.replaceWithData (mb.getData(), mb.getSize());
+    const bool ok = f.replaceWithData (mb.getData(), mb.getSize());
+    logMsg ((ok ? "exported state to " : "FAILED to export state to ")
+            + f.getFullPathName()
+            + " (" + juce::String ((juce::int64) mb.getSize()) + " bytes)");
+    return ok;
 }
 
 bool WaveNetSynthProcessor::importStateFile (const juce::File& f)
 {
     juce::MemoryBlock mb;
     if (! f.loadFileAsData (mb))
+    {
+        logMsg ("FAILED to read state file: " + f.getFullPathName());
         return false;
+    }
+    logMsg ("importing state from " + f.getFullPathName());
     setStateInformation (mb.getData(), (int) mb.getSize());
     return true;
 }
