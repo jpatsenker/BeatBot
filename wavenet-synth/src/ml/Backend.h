@@ -6,6 +6,9 @@
 
 #include "WaveNetAutoencoder.h"
 
+#include <functional>
+#include <string>
+
 namespace bbwn
 {
 
@@ -13,6 +16,10 @@ class TrainBackend
 {
 public:
     virtual ~TrainBackend() = default;
+
+    // Optional diagnostics sink (the plugin routes this into its log panel).
+    using LogFn = std::function<void (const std::string&)>;
+    void setLogger (LogFn fn) { logFn = std::move (fn); }
 
     // Called once before a stage starts training. maxBatch is the largest
     // `count` that trainBatch will ever be called with for this stage.
@@ -29,6 +36,16 @@ public:
     virtual void finishStage (WaveNetAutoencoder& net) = 0;
 
     virtual const char* name() const = 0;
+
+protected:
+    void log (const std::string& s) const
+    {
+        if (logFn)
+            logFn (s);
+    }
+
+private:
+    LogFn logFn;
 };
 
 // Reference implementation: single-threaded CPU, exactly the hand-written

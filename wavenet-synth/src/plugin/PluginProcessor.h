@@ -74,6 +74,14 @@ public:
     void setUseMetal (bool shouldUse)      { useMetal.store (shouldUse); }
     bool getUseMetal() const               { return useMetal.load(); }
 
+    // ---- diagnostic log ----------------------------------------------------
+    // Timestamped in-memory log of everything diagnosable (backend selection,
+    // Metal errors, training lifecycle, file I/O). The editor's "Save Log"
+    // button writes it to a text file. Thread-safe via mutex — callable from
+    // any thread EXCEPT the audio thread (processBlock must never log).
+    void logMsg (const juce::String& message);
+    juce::String getLogText() const;
+
     // ---- navigation clip / sampler view ------------------------------------
     bool loadNavFile (const juce::File& f);
     const std::vector<float>& getNavClip() const           { return navClip; }
@@ -145,6 +153,9 @@ private:
 
     mutable std::mutex statusMutex;
     TrainStatus trainStatus;
+
+    mutable std::mutex logMutex;
+    juce::StringArray logLines;
 
     // ---- sample data ----------------------------------------------------------
     SampleLibrary library;

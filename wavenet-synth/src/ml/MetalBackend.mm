@@ -27,11 +27,19 @@ namespace bbwn
 
 // Buffer index layout of each kernel matches the dispatch helpers below:
 // device buffers first (0..N-1), then one constant argument struct at N.
+//
+// NB: this source is compiled by the Metal Shading Language compiler at
+// runtime, and MSL reserves words that plain C++ does not: `kernel`,
+// `vertex`, `fragment`, `device`, `constant`, `thread`, `threadgroup`,
+// `sampler`, `texture`, `half`, `uchar`, `ushort`, ... Never use them as
+// identifiers here — C++-side validation will NOT catch it (that is
+// exactly how a field once named `kernel` broke the GPU path on-device
+// while passing every Linux test).
 static const char* kKernelSource = R"MSL(
 #include <metal_stdlib>
 using namespace metal;
 
-struct ConvDims  { uint B, inCh, outCh, len, kernel, dilation; };
+struct ConvDims  { uint B, inCh, outCh, len, ksize, dilation; };
 struct DenseDims { uint B, inSize, outSize; };
 struct UIntArg   { uint n; };
 struct MseDims   { uint B, perItem; };
@@ -56,10 +64,10 @@ kernel void conv_fwd (device const float* x    [[buffer(0)]],
     for (uint i = 0; i < d.inCh; ++i)
     {
         device const float* xr = x + ((b * d.inCh + i) * d.len);
-        device const float* wr = w + ((o * d.inCh + i) * d.kernel);
-        for (uint k = 0; k < d.kernel; ++k)
+        device const float* wr = w + ((o * d.inCh + i) * d.ksize);
+        for (uint k = 0; k < d.ksize; ++k)
         {
-            const int src = (int) t - (int) ((d.kernel - 1u - k) * d.dilation);
+            const int src = (int) t - (int) ((d.ksize - 1u - k) * d.dilation);
             if (src >= 0)
                 acc += wr[k] * xr[src];
         }
@@ -74,12 +82,12 @@ kernel void conv_bwd_dw (device const float* x  [[buffer(0)]],
                          constant ConvDims& d   [[buffer(3)]],
                          uint tid [[thread_position_in_grid]])
 {
-    const uint total = d.outCh * d.inCh * d.kernel;
+    const uint total = d.outCh * d.inCh * d.ksize;
     if (tid >= total) return;
-    const uint k = tid % d.kernel;
-    const uint i = (tid / d.kernel) % d.inCh;
-    const uint o = tid / (d.kernel * d.inCh);
-    const uint shift = (d.kernel - 1u - k) * d.dilation;
+    const uint k = tid % d.ksize;
+    const uint i = (tid / d.ksize) % d.inCh;
+    const uint o = tid / (d.ksize * d.inCh);
+    const uint shift = (d.ksize - 1u - k) * d.dilation;
     float acc = 0.0f;
     for (uint b = 0; b < d.B; ++b)
     {
@@ -123,10 +131,10 @@ kernel void conv_bwd_dx (device const float* dy [[buffer(0)]],
     for (uint o = 0; o < d.outCh; ++o)
     {
         device const float* dyr = dy + ((b * d.outCh + o) * d.len);
-        device const float* wr  = w  + ((o * d.inCh  + i) * d.kernel);
-        for (uint k = 0; k < d.kernel; ++k)
+        device const float* wr  = w  + ((o * d.inCh  + i) * d.ksize);
+        for (uint k = 0; k < d.ksize; ++k)
         {
-            const uint t = s + (d.kernel - 1u - k) * d.dilation;
+            const uint t = s + (d.ksize - 1u - k) * d.dilation;
             if (t < d.len)
                 acc += wr[k] * dyr[t];
         }
@@ -316,6 +324,7 @@ public:
     {
         device = MTLCreateSystemDefaultDevice();
         if (device == nil) { err = "no Metal device available"; return false; }
+        backendName = std::string ("Metal GPU (") + device.name.UTF8String + ")";
         queue = [device newCommandQueue];
 
         NSError* nsErr = nil;
@@ -543,8 +552,10 @@ public:
         [cb waitUntilCompleted];
         if (cb.error != nil)
         {
-            std::fprintf (stderr, "bbwn: Metal command buffer error: %s\n",
-                          cb.error.localizedDescription.UTF8String);
+            const std::string msg = std::string ("Metal command buffer error: ")
+                                  + cb.error.localizedDescription.UTF8String;
+            std::fprintf (stderr, "bbwn: %s\n", msg.c_str());
+            log (msg);
             return std::numeric_limits<float>::quiet_NaN();
         }
 
@@ -562,7 +573,7 @@ public:
             std::memcpy (p->cpu->w.data(), p->w.contents, p->cpu->w.size() * sizeof (float));
     }
 
-    const char* name() const override { return "Metal GPU"; }
+    const char* name() const override { return backendName.c_str(); }
 
 private:
     struct GpuParam
@@ -679,6 +690,7 @@ private:
     id<MTLDevice> device = nil;
     id<MTLCommandQueue> queue = nil;
     std::map<std::string, id<MTLComputePipelineState>> pipes;
+    std::string backendName = "Metal GPU";
 
     AEConfig cfg;
     uint32_t Bmax = 0;

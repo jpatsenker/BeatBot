@@ -295,6 +295,28 @@ WaveNetSynthEditor::WaveNetSynthEditor (WaveNetSynthProcessor& p)
             });
     };
 
+    addAndMakeVisible (saveLogButton);
+    saveLogButton.setTooltip ("Save the diagnostic log (backend selection, Metal errors, "
+                              "training progress, file I/O) to a text file");
+    saveLogButton.onClick = [this]
+    {
+        chooser = std::make_unique<juce::FileChooser> (
+            "Save diagnostic log",
+            juce::File::getSpecialLocation (juce::File::userDesktopDirectory)
+                .getChildFile ("beatbot-wavenet-log.txt"),
+            "*.txt");
+        chooser->launchAsync (juce::FileBrowserComponent::saveMode
+                              | juce::FileBrowserComponent::canSelectFiles,
+            [this] (const juce::FileChooser& fc)
+            {
+                auto f = fc.getResult();
+                if (f == juce::File()) return;
+                if (! f.hasFileExtension ("txt"))
+                    f = f.withFileExtension (".txt");
+                f.replaceWithText (proc.getLogText());
+            });
+    };
+
     startTimerHz (10);
 }
 
@@ -407,9 +429,10 @@ void WaveNetSynthEditor::resized()
     gainKnob.setBounds      (340, fy - 4, 64, 76);
     gainLabel.setBounds     (340, fy + 72, 64, 12);
 
-    // state buttons
-    importButton.setBounds (760, 8, 105, 26);
-    exportButton.setBounds (873, 8, 105, 26);
+    // state + log buttons
+    importButton.setBounds (655, 8, 102, 26);
+    exportButton.setBounds (765, 8, 102, 26);
+    saveLogButton.setBounds (875, 8, 103, 26);
 }
 
 void WaveNetSynthEditor::timerCallback()
